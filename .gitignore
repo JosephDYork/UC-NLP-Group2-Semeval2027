@@ -16,3 +16,9 @@ embeddings/
 
 data_raw/
 data/external/
+
+.env
+.env.*
+!.env.example
+
+llm_refinement/cache/
