@@ -21,4 +21,5 @@ data/external/
 .env.*
 !.env.example
 
+tables
 llm_refinement/cache/

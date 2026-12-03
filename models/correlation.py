@@ -88,7 +88,7 @@ def fit_correlation_labels(vectors, threshold, threshold_quantile, s, seed):
 class CorrelationClusteringModel(BaseModel):
     display_name = "Correlation"
 
-    def __init__(self, threshold=0.575, threshold_quantile=None, s=10, **kwargs):
+    def __init__(self, threshold=0.55, threshold_quantile=None, s=10, **kwargs):
         super().__init__(**kwargs)
         self.threshold = threshold
         self.threshold_quantile = threshold_quantile

@@ -2,27 +2,44 @@ import quiet  # noqa: F401
 import argparse
 from typing import NamedTuple
 
+import numpy as np
 import pandas as pd
 
 from build_datasets import (
     build_synthetic_splits,
+    build_train,
+    gold_by_sentence as swedish_gold_by_sentence,
     load_dataset,
     preprocess_dataset,
     subsample_splits,
     synthetic_gold_by_sentence,
 )
-from build_embeddings import build_embeddings, build_tfidf
-from evaluations import bootstrap_ci, score_jsd_spearman
+from build_embeddings import build_embeddings, build_tfidf, embeddings_path
+from evaluations import (
+    bootstrap_ci,
+    gold_clusters_per_word,
+    score_b3f1_by_word,
+    score_jsd_spearman,
+)
 from experiment import (
     PrecomputedFeatures,
     baseline_scores,
     baselines,
     build_model,
     fit_and_score,
+    fit_reducers,
     load_vectors,
+    reduce_embeddings,
 )
-from features import TfidfEmbeddings
+from features import ENCODERS, TfidfEmbeddings
 from models import MODELS
+
+SWEDISH_ROOT = "embeddings/sv"
+
+
+class Swedish(NamedTuple):
+    rows: pd.DataFrame
+    gold_by_sentence: dict
 
 
 class Config(NamedTuple):
@@ -81,7 +98,24 @@ def format_ci(word_f1):
     return f"[{low:.3f}, {high:.3f}]"
 
 
-def evaluate_config(config, splits, gold_by_sentence, n_jobs):
+def score_swedish(model, swedish):
+    predictions = model.fit(swedish.rows).predict(swedish.rows)
+    by_word = score_b3f1_by_word(swedish.rows, predictions, swedish.gold_by_sentence)
+    n_clusters = pd.Series(predictions).groupby(swedish.rows.word.to_numpy()).nunique()
+    return {
+        "sv_f1": by_word.f1.mean(),
+        "sv_f1_95ci": format_ci(by_word.f1.to_dict()),
+        "sv_clusters": n_clusters.mean(),
+        "sv_gold_clusters": gold_clusters_per_word(
+            swedish.rows, swedish.gold_by_sentence
+        ),
+        "sv_jsd_spearman": score_jsd_spearman(
+            swedish.rows, predictions, swedish.gold_by_sentence
+        ),
+    }
+
+
+def evaluate_config(config, splits, gold_by_sentence, n_jobs, swedish=None):
     train, validation, test = splits["train"], splits["validation"], splits["test"]
     fit_rows = pd.concat([train, validation])
     all_rows = pd.concat(splits.values())
@@ -94,8 +128,17 @@ def evaluate_config(config, splits, gold_by_sentence, n_jobs):
 
     vectors = load_vectors(config.features, config.reducer, train, all_rows)
     val = fit_and_score(model(vectors), train, validation, gold_by_sentence)
-    vectors = load_vectors(config.features, config.reducer, fit_rows, all_rows)
+    raw = ENCODERS[config.features]().load()
+    reducers = fit_reducers(raw, fit_rows, config.reducer)
+    vectors = reduce_embeddings(raw, all_rows, reducers)
     test = fit_and_score(model(vectors), fit_rows, test, gold_by_sentence)
+
+    sv = {}
+    if swedish is not None:
+        sv_raw = np.load(embeddings_path(config.features, SWEDISH_ROOT))
+        sv_vectors = reduce_embeddings(sv_raw, swedish.rows, reducers)
+        sv = score_swedish(model(sv_vectors), swedish)
+
     return {
         "model": model_class.display_name,
         "features": config.features,
@@ -105,7 +148,18 @@ def evaluate_config(config, splits, gold_by_sentence, n_jobs):
         "test_f1_95ci": format_ci(test["word_f1"]),
         "test_clusters": test["avg_clusters_per_word"],
         "jsd_spearman": subtask_1b(model(vectors), all_rows, gold_by_sentence),
+        **sv,
     }
+
+
+def evaluate_swedish_baselines(swedish, n_jobs):
+    tfidf = PrecomputedFeatures(TfidfEmbeddings().generate(swedish.rows))
+    return pd.DataFrame(
+        [
+            {"baseline": name, **score_swedish(model, swedish)}
+            for name, model in baselines(tfidf, n_jobs)
+        ]
+    )
 
 
 def evaluate_baselines(splits, gold_by_sentence, n_jobs):
@@ -147,6 +201,11 @@ def parse_args():
         help="parallel workers for per-word fits (-1 = all cores, 1 = serial)",
     )
     parser.add_argument(
+        "--swedish",
+        action="store_true",
+        help="also score on the full Swedish set, clustered with the English setup",
+    )
+    parser.add_argument(
         "--device", default="cuda", help="torch device for any embeddings built"
     )
     return parser.parse_args()
@@ -162,6 +221,16 @@ def main():
     build_embeddings(
         rows, sorted({config.features for config in configs}), device=args.device
     )
+
+    swedish = None
+    if args.swedish:
+        swedish = Swedish(build_train(), swedish_gold_by_sentence())
+        build_embeddings(
+            swedish.rows,
+            sorted({config.features for config in configs}),
+            device=args.device,
+            root=SWEDISH_ROOT,
+        )
 
     splits = build_synthetic_splits(rows=rows)
     if args.n_words:
@@ -183,12 +252,21 @@ def main():
 
     results = pd.DataFrame(
         [
-            evaluate_config(config, splits, gold_by_sentence, args.jobs)
+            evaluate_config(config, splits, gold_by_sentence, args.jobs, swedish)
             for config in configs
         ]
     )
+    english = [column for column in results if not column.startswith("sv_")]
     print("\nConfigurations")
-    print(results.to_string(**floats))
+    print(results[english].to_string(**floats))
+
+    if swedish is not None:
+        print(f"\nSwedish baselines ({swedish.rows.word.nunique()} words)")
+        print(evaluate_swedish_baselines(swedish, args.jobs).to_string(**floats))
+        print("\nSwedish configurations")
+        sv = ["model", "features", "reducer"]
+        sv += [column for column in results if column.startswith("sv_")]
+        print(results[sv].to_string(**floats))
 
 
 if __name__ == "__main__":

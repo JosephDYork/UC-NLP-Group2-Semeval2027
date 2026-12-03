@@ -35,7 +35,7 @@ def reduced_dims(n_dims, reducer):
     return n_dims
 
 
-def reduce_embeddings(raw, fit_rows, rows, reducer):
+def fit_reducers(raw, fit_rows, reducer):
     config = REDUCERS[reducer]
     reducers = []
     if "autoencoder" in config:
@@ -45,14 +45,22 @@ def reduce_embeddings(raw, fit_rows, rows, reducer):
     if "umap" in config:
         reducers.append(UMAPReducer(random_state=RANDOM_STATE, **config["umap"]))
     if not reducers:
-        return raw
+        return reducers
 
     fit_vectors = normalize(raw[fit_rows.index.to_numpy()], copy=False)
-    index = np.sort(rows.index.to_numpy())
-    vectors = normalize(raw[index], copy=False)
     for reducer_model in reducers:
         reducer_model.fit(fit_vectors)
         fit_vectors = reducer_model.transform(fit_vectors)
+    return reducers
+
+
+def reduce_embeddings(raw, rows, reducers):
+    if not reducers:
+        return raw
+
+    index = np.sort(rows.index.to_numpy())
+    vectors = normalize(raw[index], copy=False)
+    for reducer_model in reducers:
         vectors = reducer_model.transform(vectors)
     reduced = np.zeros((len(raw), vectors.shape[1]), dtype=vectors.dtype)
     reduced[index] = vectors
@@ -60,7 +68,8 @@ def reduce_embeddings(raw, fit_rows, rows, reducer):
 
 
 def load_vectors(features, reducer, fit_rows, rows):
-    return reduce_embeddings(ENCODERS[features]().load(), fit_rows, rows, reducer)
+    raw = ENCODERS[features]().load()
+    return reduce_embeddings(raw, rows, fit_reducers(raw, fit_rows, reducer))
 
 
 def build_model(model_class, params, vectors, reducer, **kwargs):

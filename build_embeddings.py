@@ -53,12 +53,19 @@ def build_tfidf(rows, overwrite=False):
     return path
 
 
-def build_embeddings(rows, names=None, device="cuda", batch_size=None, overwrite=False):
+def embeddings_path(name, root=None):
+    path = Path(ENCODERS[name].path)
+    return path if root is None else Path(root) / path.name
+
+
+def build_embeddings(
+    rows, names=None, device="cuda", batch_size=None, overwrite=False, root=None
+):
     paths = {}
     names = list(ENCODERS) if names is None else names
     for name in names:
         encoder = ENCODERS[name](batch_size=batch_size, device=device)
-        path = Path(encoder.path)
+        path = embeddings_path(name, root)
         paths[name] = path
         if path.exists():
             if overwrite:
