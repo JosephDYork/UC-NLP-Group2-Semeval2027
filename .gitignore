@@ -16,3 +16,10 @@ embeddings/
 
 data_raw/
 data/external/
+
+.env
+.env.*
+!.env.example
+
+tables
+llm_refinement/cache/
